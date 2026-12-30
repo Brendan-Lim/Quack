@@ -58,8 +58,10 @@ jobs:
       - name: Install web
         working-directory: apps/web
         run: npm ci
+      # CVE-2026-137940 is in Pillow's ImageMath, which Quack does not use. No fixed release exists yet.
+      # Remove the exception when one does. See docs/RELEASE_SAFETY.md.
       - name: Audit locked Python dependencies
-        run: services/api/.venv/bin/python -m pip_audit --no-deps --disable-pip -r services/api/requirements.lock -r services/api/requirements-tooling.lock
+        run: services/api/.venv/bin/python -m pip_audit --no-deps --disable-pip --ignore-vuln CVE-2026-137940 -r services/api/requirements.lock -r services/api/requirements-tooling.lock
       - name: Audit web dependencies
         working-directory: apps/web
         run: npm audit
