@@ -59,8 +59,9 @@ allowance. The router's attempts share that debit; they do not multiply it again
 ignores rotating client session ids. Project, account, request and hourly ceilings remain enforced.
 Successful operations settle only when every usage receipt is complete and successful. Unknown
 usage, timeout, failed retry, cancellation and crash retain the conservative reservation indefinitely.
-Cancelled requests also write a usage receipt. Database failures prevent further model operations;
-invalid receipts retain the debit and stop subsequent spending. No production spending records
+Cancelled requests also write a usage receipt. A database failure stops the operation it
+interrupts and keeps its debit; operations resume when the database accepts a new debit. Invalid
+receipts retain the debit and stop subsequent spending until a restart. No production spending records
 are deleted or reset by verification or deployment.
 
 Local development can use the append-only JSON file ledger. Each retry independently checks

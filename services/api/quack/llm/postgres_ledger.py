@@ -44,6 +44,9 @@ class PostgresLedger(Ledger):
         self.request_limit = request_limit
         self.hourly_limit = hourly_limit
         self.database = Database(url=url)
+        # Turned off for good only by a receipt that makes no sense, which is a fault in Quack itself. A
+        # database error stops just the operation it interrupts: its debit is kept, and nothing else can
+        # start without a new one, so spending stays blocked for exactly as long as the database is away.
         self._healthy = True
         self.database.execute("""
             CREATE TABLE IF NOT EXISTS quack_model_debits (
@@ -117,7 +120,6 @@ class PostgresLedger(Ledger):
                         (debit_id, self._scope(session_id), Decimal(str(amount)), time.time()),
                     )
         except psycopg.Error as exc:
-            self._healthy = False
             raise BudgetExceeded("ledger", 0, self.project_limit) from exc
         return debit_id
 
@@ -170,7 +172,6 @@ class PostgresLedger(Ledger):
                     actual = sum((row["estimated_usd"] for row in rows), Decimal(0))
                     self.database.execute("UPDATE quack_model_debits SET charged_usd = ? WHERE id = ?", (actual, debit_id))
         except psycopg.Error as exc:
-            self._healthy = False
             raise BudgetExceeded("ledger", 0, self.project_limit) from exc
 
     def record(self, record: UsageRecord) -> None:
@@ -197,5 +198,4 @@ class PostgresLedger(Ledger):
                     WHERE id = ?
                 """, (debit_id, debit_id))
         except psycopg.Error as exc:
-            self._healthy = False
             raise BudgetExceeded("ledger", 0, self.project_limit) from exc

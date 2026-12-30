@@ -22,6 +22,7 @@ from quack.llm.postgres_ledger import PostgresLedger
 from quack.llm.router import DEFAULT_ROUTES, MAX_ATTEMPTS, ModelError, ModelRouter, Purpose
 from quack.main import build_services, create_app
 from tests.accounts_support import account_settings, register
+from tests.test_pipeline import RIGHT, png, reading
 from tests.test_release_safety import Answer, completion
 
 
@@ -296,3 +297,45 @@ def test_invalid_receipt_preserves_debit_and_blocks_further_spending(url, bad): 
         assert instance.database.one("SELECT COUNT(*) AS n FROM quack_model_usage")["n"] == 0
         with pytest.raises(BudgetExceeded), instance.reserve("bob:s", .001):
             pytest.fail("corrupt receipt did not block spending")
+
+
+def test_spending_resumes_once_the_database_is_back(url):  # type: ignore[no-untyped-def]
+    """A dropped connection stops the operation it interrupts, and none after it."""
+
+    with ledger(url) as instance, psycopg.connect(url, autocommit=True) as admin:
+        backend = instance.database.one("SELECT pg_backend_pid() AS pid")
+        assert admin.execute("SELECT pg_terminate_backend(%s, 5000)", (backend["pid"],)).fetchone() == (True,)
+        with pytest.raises(BudgetExceeded, match="ledger"), instance.reserve("alice:s", 0.01):
+            pytest.fail("operation began without a durable debit")
+        with instance.reserve("alice:s", 0.01):
+            pass
+        assert instance.project_spend == pytest.approx(0.03)
+
+
+def test_a_receipt_the_database_refuses_keeps_its_debit_and_stops_only_itself(url):  # type: ignore[no-untyped-def]
+    with ledger(url) as instance:
+        with pytest.raises(BudgetExceeded, match="ledger"), instance.reserve("alice:s", 0.02):
+            instance.record(UsageRecord("test", "low", "transcribe", "test", session_id="alice:s\x00", estimated_usd=0.001))
+        # What it cost is unknown, so the whole allowance stays charged.
+        assert instance.project_spend == pytest.approx(0.06)
+        with instance.reserve("bob:s", 0.01):
+            pass
+
+
+@respx.mock
+def test_one_students_request_cannot_stop_everyone_elses_checks(tmp_path, url):  # type: ignore[no-untyped-def]
+    route = respx.post("https://api.test/v1/chat/completions").mock(return_value=reading(*RIGHT))
+    settings = account_settings(tmp_path, QUACK_DATABASE_URL=url, QUACK_LEDGER_BACKEND="postgres", QUACK_CONFIRM_ALERTS=False)
+    services = build_services(settings)
+    client = TestClient(create_app(services))
+    try:
+        one, two = (register(client, f"{uuid.uuid4()}@example.com") for _ in range(2))
+        body = {"snapshotVersion": 1, "image": png()}
+        before = client.post("/api/analyze", json={**body, "sessionId": "s"}, headers=two).json()
+        assert before["modelIssue"] is None and route.called
+        client.post("/api/analyze", json={**body, "sessionId": "s\x00"}, headers=one)
+        after = client.post("/api/analyze", json={**body, "sessionId": "again"}, headers=two).json()
+        assert after["modelIssue"] is None
+    finally:
+        services.ledger.database.close()
+        services.accounts.store.database.close()

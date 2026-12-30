@@ -72,6 +72,6 @@ Calibration retains account-specific handwriting samples and can include them as
 
 ## Usage and hosting constraints
 
-ModelRouter checks per-request, per-session, hourly and project ceilings and appends usage to a private durable ledger. Request-body and schema limits bound inputs. Per-client and global rate limiters protect spending routes. Budgets must reflect an actual available allowance.
+ModelRouter checks per-request, per-session, hourly and project ceilings and appends usage to a private durable ledger. Request-body and schema limits bound inputs. Per-client and global rate limiters protect spending routes. A client is a signed-in account, or an address when accounts are off. Requests without a valid login are counted separately, so they can't use up what signed-in students share. Budgets must reflect an actual available allowance.
 
 Session state, reading caches and rate limits are in memory. Operate one API process/replica unless distributed coordination is implemented. Database persistence does not also persist the ledger. The backend needs subprocess support and durable writable storage; static-only hosting cannot implement Next's current API rewrites. See [setup](SETUP.md) and [testing](TESTING.md).

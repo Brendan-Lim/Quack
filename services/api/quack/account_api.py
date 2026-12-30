@@ -24,7 +24,6 @@ from quack.config import Settings
 from quack.db.database import Database
 from quack.schemas import (
     AnalyzeRequest,
-    AuthConfig,
     CalibrationExport,
     CalibrationExportSample,
     CalibrationPromptOut,
@@ -265,14 +264,6 @@ def build_account_router(
         return identity
 
     you = Depends(signed_in)
-
-    @router.get("/auth/config")
-    async def auth_config() -> AuthConfig:
-        if settings.auth_mode == "supabase":
-            return AuthConfig(
-                mode="supabase", supabase_url=settings.supabase_url, supabase_anon_key=settings.supabase_anon_key
-            )
-        return AuthConfig(mode="local")
 
     if accounts.local is not None:
         local = accounts.local
