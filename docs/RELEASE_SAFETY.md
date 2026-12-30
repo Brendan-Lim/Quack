@@ -38,9 +38,14 @@ restrictions remain covered by the existing compiled tests.
 Run advisory checks separately (they need advisory-service network access):
 
 ```bash
-services/api/.venv/bin/python -m pip_audit --no-deps --disable-pip -r services/api/requirements.lock -r services/api/requirements-tooling.lock
+services/api/.venv/bin/python -m pip_audit --no-deps --disable-pip --ignore-vuln CVE-2026-137940 -r services/api/requirements.lock -r services/api/requirements-tooling.lock
 npm audit --prefix apps/web
 ```
+
+CVE-2026-137940 is the one advisory exception. It is a crash in integer division and modulo inside
+Pillow's `ImageMath` module, and Pillow had no fixed release on 30 December 2026. Quack does not
+import `ImageMath`, and no other Pillow module or installed package does. Update Pillow and remove
+the exception once a fixed release is available. Do not use `ImageMath` before then.
 
 The workflow runs these audits and the complete release command on pull requests and pushes to
 `main`, plus manual dispatch. One GitHub-hosted job avoids duplicate branch/PR browser runs and
@@ -59,8 +64,9 @@ allowance. The router's attempts share that debit; they do not multiply it again
 ignores rotating client session ids. Project, account, request and hourly ceilings remain enforced.
 Successful operations settle only when every usage receipt is complete and successful. Unknown
 usage, timeout, failed retry, cancellation and crash retain the conservative reservation indefinitely.
-Cancelled requests also write a usage receipt. Database failures prevent further model operations;
-invalid receipts retain the debit and stop subsequent spending. No production spending records
+Cancelled requests also write a usage receipt. A database failure stops the operation it
+interrupts and keeps its debit; operations resume when the database accepts a new debit. Invalid
+receipts retain the debit and stop subsequent spending until a restart. No production spending records
 are deleted or reset by verification or deployment.
 
 Local development can use the append-only JSON file ledger. Each retry independently checks

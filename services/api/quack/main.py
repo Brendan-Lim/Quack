@@ -9,7 +9,7 @@ import sys
 import time
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Literal
@@ -30,6 +30,7 @@ from quack.llm.report import summarise
 from quack.llm.router import ModelError, ModelRouter
 from quack.observability import JsonFormatter, RequestDiagnostics
 from quack.schemas import (
+    ID_PATTERN,
     AnalyzeRequest,
     AnalyzeResponse,
     AskRequest,
@@ -86,8 +87,9 @@ def _configure_logging() -> None:
 class RateLimiter:
     """Sliding windows per client and overall.
 
-    The per-client limit stops a runaway tab. It can be dodged, because client addresses can be
-    forged through a proxy, so the overall limit is what actually bounds the spend rate.
+    A client is a signed-in account, or an address where nobody is signed in. The per-client limit stops
+    a runaway tab. Addresses can be forged through a proxy and people can have several accounts, so the
+    overall limit is what actually bounds the spend rate.
     """
 
     def __init__(self, per_minute: int, global_per_minute: int) -> None:
@@ -303,24 +305,52 @@ def create_app(services: Services | None = None) -> FastAPI:
 
     app.add_middleware(RequestDiagnostics)
 
-    def rate_limited(request: Request) -> None:
-        client = request.client.host if request.client else "unknown"
-        if not state.limiter.allow(client):
-            raise HTTPException(status_code=429, detail="too many requests")
-
-    async def requester(authorization: str | None = Header(default=None)) -> Identity | None:  # noqa: B008
-        """Who's asking. With accounts on, nobody gets to spend credit without saying."""
+    async def caller(authorization: str | None = Header(default=None)) -> Identity | HTTPException | None:  # noqa: B008
+        """Who's asking, or the refusal if they haven't said. None when accounts are off."""
 
         accounts = state.accounts
         if accounts is None:
             return None
         scheme, _, token = (authorization or "").partition(" ")
         if scheme.lower() != "bearer" or not token:
-            raise HTTPException(status_code=401, detail="sign in first")
+            return HTTPException(status_code=401, detail="sign in first")
         try:
             return await asyncio.to_thread(accounts.verifier.verify, token.strip())
-        except NotAuthenticated as exc:
-            raise HTTPException(status_code=401, detail="sign in again") from exc
+        except NotAuthenticated:
+            return HTTPException(status_code=401, detail="sign in again")
+
+    async def requester(who: Identity | HTTPException | None = Depends(caller)) -> Identity | None:  # noqa: B008
+        """With accounts on, nobody gets to spend credit without saying who they are."""
+
+        if isinstance(who, HTTPException):
+            raise who
+        return who
+
+    # Requests from nobody in particular have windows of their own. Counted with everyone else's, a
+    # stranger without an account could use up what the students share.
+    visitors = RateLimiter(
+        state.settings.rate_limit_per_minute * ACCOUNT_ROUTE_ALLOWANCE,
+        state.settings.global_rate_limit_per_minute * ACCOUNT_ROUTE_ALLOWANCE,
+    )
+
+    def address_of(request: Request) -> str:
+        return request.client.host if request.client else "unknown"
+
+    def visitor_limited(request: Request) -> None:
+        if not visitors.allow(address_of(request)):
+            raise HTTPException(status_code=429, detail="too many requests")
+
+    def limited_by(limiter: RateLimiter) -> Callable[..., Awaitable[None]]:
+        async def limit(request: Request, who: Identity | HTTPException | None = Depends(caller)) -> None:  # noqa: B008
+            if isinstance(who, HTTPException):
+                # The route itself decides whether it needs a login.
+                visitor_limited(request)
+            elif not limiter.allow(f"account:{who.user_id}" if who else address_of(request)):
+                raise HTTPException(status_code=429, detail="too many requests")
+
+        return limit
+
+    rate_limited = limited_by(state.limiter)
 
     def scoped(identity: Identity | None, session_id: str) -> str:
         # What the server remembers per session can't be reached from another account, even knowing the id.
@@ -337,7 +367,19 @@ def create_app(services: Services | None = None) -> FastAPI:
     async def health() -> Health:
         return Health(model_configured=state.router.configured, environment=state.settings.env)
 
-    @app.get("/api/ready", dependencies=[Depends(rate_limited)])
+    @app.get("/api/auth/config")
+    async def auth_config() -> AuthConfig:
+        # Fixed settings and public, so it has no limit. Without it nobody new could sign in.
+        if state.accounts is None:
+            return AuthConfig(mode="off")
+        if state.settings.auth_mode == "supabase":
+            return AuthConfig(
+                mode="supabase", supabase_url=state.settings.supabase_url,
+                supabase_anon_key=state.settings.supabase_anon_key,
+            )
+        return AuthConfig(mode="local")
+
+    @app.get("/api/ready", dependencies=[Depends(visitor_limited)])
     async def readiness() -> JSONResponse:
         database_reachable = False
         if state.accounts is not None:
@@ -662,9 +704,9 @@ def create_app(services: Services | None = None) -> FastAPI:
     @app.post("/api/voice", dependencies=[Depends(rate_limited)])
     async def voice(
         audio: UploadFile = File(...),  # noqa: B008
-        session_id: str = Form(..., alias="sessionId", min_length=1, max_length=64),
-        mistake_id: str | None = Form(None, alias="mistakeId", max_length=64),
-        study_session_id: str | None = Form(None, alias="studySessionId", max_length=64),
+        session_id: str = Form(..., alias="sessionId", min_length=1, max_length=64, pattern=ID_PATTERN),
+        mistake_id: str | None = Form(None, alias="mistakeId", max_length=64, pattern=ID_PATTERN),
+        study_session_id: str | None = Form(None, alias="studySessionId", max_length=64, pattern=ID_PATTERN),
         identity: Identity | None = Depends(requester),  # noqa: B008
     ) -> VoiceResponse:
         requested_at = time.time()
@@ -705,21 +747,11 @@ def create_app(services: Services | None = None) -> FastAPI:
             state.settings.rate_limit_per_minute * ACCOUNT_ROUTE_ALLOWANCE,
             state.settings.global_rate_limit_per_minute * ACCOUNT_ROUTE_ALLOWANCE,
         )
-
-        def account_rate_limited(request: Request) -> None:
-            client = request.client.host if request.client else "unknown"
-            if not account_limiter.allow(client):
-                raise HTTPException(status_code=429, detail="too many requests")
-
+        account_rate_limited = limited_by(account_limiter)
         app.include_router(build_account_router(state.accounts, requester, account_rate_limited, rate_limited))
         # A course file that doesn't hold together stops the server here, not in front of a student.
         curriculum.load_all()
         app.include_router(build_learn_router(state.accounts, requester, account_rate_limited))
-    else:
-
-        @app.get("/api/auth/config")
-        async def auth_config() -> AuthConfig:
-            return AuthConfig(mode="off")
 
     @app.get("/api/session/{session_id}")
     async def session(session_id: str) -> SessionSummary:

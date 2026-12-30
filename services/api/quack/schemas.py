@@ -11,6 +11,10 @@ AnalysisStatus = Literal["no_error", "confirmed_error", "uncertain", "unsupporte
 MAX_IMAGE_DATA_URL_CHARS = 8_000_000
 # Largest integer a browser can count to exactly. Anything above it isn't a real notebook.
 MAX_VERSION = 2**53 - 1
+# Every ID a client sends. They're copied into spending records and logs, and PostgreSQL refuses a record
+# holding some of the characters JSON allows, such as a NUL.
+ID_PATTERN = r"^[A-Za-z0-9_.:-]*$"
+ListedId = Annotated[str, Field(max_length=64, pattern=ID_PATTERN)]
 MAX_ACKNOWLEDGED = 20
 MAX_ATTEMPT = 8
 MAX_INK_LINES = 40
@@ -100,7 +104,7 @@ class InkLine(ApiModel):
     """One written line in the working being checked, in page order."""
 
     # Identifies the strokes of the line. The same strokes always give the same id.
-    id: str = Field(min_length=1, max_length=64)
+    id: str = Field(min_length=1, max_length=64, pattern=ID_PATTERN)
     # Drawn in the image. A line that isn't drawn must already have been read and agreed on.
     in_image: bool
     # A wide gap above it, so nothing but a written = can say it follows from the line before.
@@ -140,23 +144,23 @@ LineIntent = Literal["simplify", "solve"]
 
 
 class AnalyzeRequest(ApiModel):
-    session_id: str = Field(min_length=1, max_length=64)
+    session_id: str = Field(min_length=1, max_length=64, pattern=ID_PATTERN)
     snapshot_version: int = Field(ge=0, le=MAX_VERSION)
     image: str = Field(min_length=1, max_length=MAX_IMAGE_DATA_URL_CHARS)
     trigger: Literal["auto", "manual"] = "auto"
     # Mistakes the student has been told about and hasn't fixed. See MistakeManager.
-    acknowledged_mistake_ids: list[Annotated[str, Field(max_length=64)]] = Field(default=[], max_length=MAX_ACKNOWLEDGED)
+    acknowledged_mistake_ids: list[ListedId] = Field(default=[], max_length=MAX_ACKNOWLEDGED)
     # Known mistakes whose lines aren't in this image. Not seeing them says nothing about them.
-    out_of_view_mistake_ids: list[Annotated[str, Field(max_length=64)]] = Field(default=[], max_length=MAX_ACKNOWLEDGED)
+    out_of_view_mistake_ids: list[ListedId] = Field(default=[], max_length=MAX_ACKNOWLEDGED)
     # Chosen by the client to match its own timings with the server's. Never used for anything else.
-    request_id: str | None = Field(default=None, max_length=64)
+    request_id: str | None = Field(default=None, max_length=64, pattern=ID_PATTERN)
     # The working being checked, line by line. Absent for an imported image, whose lines are unknown.
     ink_lines: list[InkLine] | None = Field(default=None, max_length=MAX_INK_LINES)
     # Above zero when the client is looking again at lines it couldn't settle. The same image then
     # gets fresh readings, rather than the ones it already has. The client stops after a few tries.
     attempt: int = Field(default=0, ge=0, le=MAX_ATTEMPT)
     # The study session this check belongs to, for a signed-in student.
-    study_session_id: str | None = Field(default=None, max_length=64)
+    study_session_id: str | None = Field(default=None, max_length=64, pattern=ID_PATTERN)
     # Overrides QUACK_PERSONALIZATION for one request, for comparing the two. Development only.
     personalization: Literal["off", "on_doubt", "always"] | None = None
     # Whether the student has said this page is for simplifying or for solving.
@@ -235,23 +239,23 @@ class AnalyzeResponse(ApiModel):
 
 
 class ClearRequest(ApiModel):
-    session_id: str = Field(min_length=1, max_length=64)
+    session_id: str = Field(min_length=1, max_length=64, pattern=ID_PATTERN)
     snapshot_version: int = Field(ge=0, le=MAX_VERSION)
-    acknowledged_mistake_ids: list[Annotated[str, Field(max_length=64)]] = Field(default=[], max_length=MAX_ACKNOWLEDGED)
+    acknowledged_mistake_ids: list[ListedId] = Field(default=[], max_length=MAX_ACKNOWLEDGED)
 
 
 class HintRequest(ApiModel):
-    session_id: str = Field(min_length=1, max_length=64)
-    mistake_id: str = Field(min_length=1, max_length=64)
+    session_id: str = Field(min_length=1, max_length=64, pattern=ID_PATTERN)
+    mistake_id: str = Field(min_length=1, max_length=64, pattern=ID_PATTERN)
     level: Literal[1, 2]
-    study_session_id: str | None = Field(default=None, max_length=64)
+    study_session_id: str | None = Field(default=None, max_length=64, pattern=ID_PATTERN)
 
 
 class ExplainRequest(ApiModel):
-    session_id: str = Field(min_length=1, max_length=64)
-    mistake_id: str = Field(min_length=1, max_length=64)
+    session_id: str = Field(min_length=1, max_length=64, pattern=ID_PATTERN)
+    mistake_id: str = Field(min_length=1, max_length=64, pattern=ID_PATTERN)
     question: str | None = Field(default=None, max_length=300)
-    study_session_id: str | None = Field(default=None, max_length=64)
+    study_session_id: str | None = Field(default=None, max_length=64, pattern=ID_PATTERN)
 
 
 class AssistanceResponse(ApiModel):
@@ -392,13 +396,13 @@ InvalidatedReason = Literal["erased", "replaced", "misread"]
 
 class LearningEventIn(ApiModel):
     # Chosen by the client when it happens, so that sending it again changes nothing.
-    id: str = Field(min_length=8, max_length=64)
+    id: str = Field(min_length=8, max_length=64, pattern=ID_PATTERN)
     event_type: ClientEventType
-    mistake_id: str = Field(min_length=1, max_length=64)
-    session_id: str | None = Field(default=None, max_length=64)
+    mistake_id: str = Field(min_length=1, max_length=64, pattern=ID_PATTERN)
+    session_id: str | None = Field(default=None, max_length=64, pattern=ID_PATTERN)
     reason: InvalidatedReason | None = None
     rewritten: bool = False
-    lesson_evidence_id: str | None = Field(default=None, max_length=64)
+    lesson_evidence_id: str | None = Field(default=None, max_length=64, pattern=ID_PATTERN)
 
 
 class LearningEventBatch(ApiModel):
@@ -514,9 +518,9 @@ class PracticeProblem(ApiModel):
 
 class PracticeStart(ApiModel):
     topic: PracticeTopic | None = None
-    origin_session_id: str | None = Field(default=None, max_length=64)
+    origin_session_id: str | None = Field(default=None, max_length=64, pattern=ID_PATTERN)
     # Started from an entry in My Mistakes. Only ever says where it came from.
-    source_mistake_id: str | None = Field(default=None, max_length=64)
+    source_mistake_id: str | None = Field(default=None, max_length=64, pattern=ID_PATTERN)
 
 
 class PracticeTopicOption(ApiModel):
@@ -625,7 +629,7 @@ MAX_SELECTED_LINES = 8
 
 
 class AskRequest(ApiModel):
-    session_id: str = Field(min_length=1, max_length=64)
+    session_id: str = Field(min_length=1, max_length=64, pattern=ID_PATTERN)
     action: AskAction
     question: str | None = Field(default=None, max_length=300)
     # The second hint knows the first. Asking again about the same selection asks for this.
@@ -634,11 +638,11 @@ class AskRequest(ApiModel):
     image: str | None = Field(default=None, min_length=1, max_length=MAX_IMAGE_DATA_URL_CHARS)
     # The circled lines, and the lines above them that they may follow from, in page order.
     ink_lines: list[InkLine] = Field(min_length=1, max_length=MAX_SELECTED_LINES + 3)
-    selected_line_ids: list[Annotated[str, Field(max_length=64)]] = Field(min_length=1, max_length=MAX_SELECTED_LINES)
+    selected_line_ids: list[ListedId] = Field(min_length=1, max_length=MAX_SELECTED_LINES)
     # Circled lines where the loop only went round part of what's written.
-    partial_line_ids: list[Annotated[str, Field(max_length=64)]] = Field(default=[], max_length=MAX_SELECTED_LINES)
+    partial_line_ids: list[ListedId] = Field(default=[], max_length=MAX_SELECTED_LINES)
     # A mistake already on one of these lines. The answer then comes from what's on record about it.
-    mistake_id: str | None = Field(default=None, max_length=64)
+    mistake_id: str | None = Field(default=None, max_length=64, pattern=ID_PATTERN)
     task_context: TaskContext = "auto"
     line_intents: dict[Annotated[str, Field(max_length=64)], LineIntent] = Field(default={}, max_length=MAX_INK_LINES)
 
@@ -801,7 +805,7 @@ class LessonState(ApiModel):
 
 class LessonNext(ApiModel):
     # The question the student is moving on from. Asking twice for the same one gives the same next one.
-    current_problem_id: str | None = Field(default=None, max_length=64)
+    current_problem_id: str | None = Field(default=None, max_length=64, pattern=ID_PATTERN)
 
 
 class NudgeRequest(ApiModel):
